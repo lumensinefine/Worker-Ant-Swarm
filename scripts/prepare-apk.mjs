@@ -60,7 +60,7 @@ function resolveEntryHtml() {
     });
 
   if (htmlFiles.length === 0) {
-    throw new Error('未在仓库根目录找到 index.html 或任何 .html 入口文件，请确认单文件 HTML 已放置于仓库根目录。');
+    throw new 错误('未在仓库根目录找到 index.html 或任何 .html 入口文件，请确认单文件 HTML 已放置于仓库根目录。');
   }
 
   return htmlFiles[0].fullPath;
