@@ -59,14 +59,26 @@ export interface ExternalCatalogLike {
   MCP_PRESET_PLUGINS?: Array<Record<string, unknown>>;
 }
 
+export interface RelayExecuteRequest {
+  taskLabel: string;
+  role: RoleKey;
+  computeTier: 'high' | 'medium' | 'low';
+  systemPrompt: string;
+  userPrompt: string;
+  outputMode?: 'text' | 'json' | 'review_patch' | null;
+  maxRelayBatons?: number;
+  signal?: AbortSignal | null;
+  simulationHandler?: (() => Promise<{ text: string; finishReason?: string }>) | null;
+}
+
 export interface RelayExecutorLike {
   callOpenAiCompatible?: (
-    node: Record<string, unknown>,
+    node: Partial<ApiNodeConfig>,
     messages: Array<{ role: string; content: string }>,
-    effort?: string,
+    computeTier: 'high' | 'medium' | 'low',
     signal?: AbortSignal | null
   ) => Promise<{ text: string; finishReason?: string }>;
-  executeWithRelay?: (opts: Record<string, unknown>) => Promise<{ content: string }>;
+  executeWithRelay?: (opts: RelayExecuteRequest) => Promise<{ content: string }>;
 }
 
 export interface BrickSandboxHooks {
@@ -623,7 +635,7 @@ export class ApiBatchImporter {
       );
     }
 
-    const parserNode: Record<string, unknown> = {
+    const parserNode: Partial<ApiNodeConfig> = {
       name: '轻量AI导入助手',
       endpoint: parserEndpoint,
       apiKey: parserKey,

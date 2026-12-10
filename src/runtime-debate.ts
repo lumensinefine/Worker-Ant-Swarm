@@ -2234,17 +2234,17 @@ export interface AuditTaskRecordLike {
 
 export interface AuditOrchestratorLike {
   blueprint?: Partial<BlueprintSpec> | null;
-  deliverables?: Map<string, DeliverableEntry> | null;
-  taskRecords?: Map<string, AuditTaskRecordLike> | null;
+  deliverables?: ReadonlyMap<string, DeliverableEntry> | null;
+  taskRecords?: ReadonlyMap<string, AuditTaskRecordLike> | null;
   userGoal?: string;
   userRedlines?: string[];
   sharedSchema?: string;
   debateHistory?: DebateLedgerData[];
-  decoherenceResults?: Map<
+  decoherenceResults?: ReadonlyMap<
     string,
     { passed?: boolean; votesPass?: number; totalVotes?: number; sandbox?: Partial<SandboxSelfCheckSummary> }
   > | null;
-  departmentStates?: Map<string, unknown> | Record<string, unknown> | null;
+  departmentStates?: ReadonlyMap<string, unknown> | Record<string, unknown> | null;
   iteration?: number;
   maxIterations?: number;
   totalRelays?: number;
@@ -2277,13 +2277,13 @@ export interface AuditOrchestratorLike {
       acceptanceCriteria?: string;
     }>;
   } | null;
-  frozenFiles?: Set<string> | null;
+  frozenFiles?: ReadonlySet<string> | null;
   regressionAssertions?: Array<{ id?: string; milestoneIndex?: number; title?: string }>;
   milestoneSnapshots?: Array<{
     index?: number;
     title?: string;
     completedAt?: string;
-    qaScore?: number;
+    qaScore?: number | null;
     deliverables?: unknown[];
     regressionCount?: number;
     visualSummary?: string;
