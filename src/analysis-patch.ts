@@ -60,7 +60,7 @@ export interface AutoSegmentRelayResult {
   nodesUsed: Array<Record<string, unknown>>;
 }
 
-export interface AutoSegmentRelayLike extends RelayExecutorLike {
+export interface AutoSegmentRelayLike {
   executeWithRelay: (opts: Record<string, unknown>) => Promise<AutoSegmentRelayResult>;
   stitchChunks?: (accumulated: string, incoming: string) => string;
 }
