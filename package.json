@@ -1,0 +1,32 @@
+{
+  "name": "worker-ant-swarm-android",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Capacitor Android packaging scaffold for Worker Ant Swarm",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "build:vite": "vite build",
+    "prepare:web": "node scripts/prepare-apk.mjs --web-only",
+    "configure:android": "node scripts/prepare-apk.mjs --android-only",
+    "sync:android": "node scripts/prepare-apk.mjs --web-only && npx cap sync android && node scripts/prepare-apk.mjs --android-only"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.1.2",
+    "@capacitor/filesystem": "^6.0.1",
+    "@capacitor/share": "^6.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
