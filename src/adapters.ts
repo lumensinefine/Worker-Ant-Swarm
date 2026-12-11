@@ -1416,39 +1416,6 @@ interface TauriSqlDatabaseLike {
   select<T>(query: string, bindValues?: unknown[]): Promise<T>;
 }
 
-interface TauriSqlModuleLike {
-  default: {
-    load(path: string): Promise<TauriSqlDatabaseLike>;
-  };
-}
-
-interface TauriHttpModuleLike {
-  fetch(
-    input: string,
-    init?: RequestInit & { connectTimeout?: number }
-  ): Promise<Response>;
-}
-
-interface TauriDialogModuleLike {
-  save(options?: { defaultPath?: string }): Promise<string | null>;
-}
-
-interface TauriFsModuleLike {
-  writeFile(
-    path: string,
-    data: Uint8Array,
-    options?: { baseDir?: number }
-  ): Promise<void>;
-  BaseDirectory: {
-    Download: number;
-    Document: number;
-  };
-}
-
-function loadOptionalModule<T>(specifier: string): Promise<T> {
-  return import(/* @vite-ignore */ specifier) as Promise<T>;
-}
-
 /** Tauri v2 SQLite 持久化适配器（同步 KV 写穿缓存 + 首次自动迁移旧 IndexedDB/localStorage） */
 export class TauriStorageAdapter implements IStorageAdapter {
   private static readonly MIGRATION_MARKER_KEY = '__worker_ant_migrated_idb_v1';
@@ -1477,8 +1444,8 @@ export class TauriStorageAdapter implements IStorageAdapter {
       return null;
     }
     try {
-      const sqlMod = await loadOptionalModule<TauriSqlModuleLike>('@tauri-apps/plugin-sql');
-      const db = await sqlMod.default.load(this.dbUrl);
+      const { default: Database } = await import('@tauri-apps/plugin-sql');
+      const db: TauriSqlDatabaseLike = await Database.load(this.dbUrl);
 
       await db.execute('PRAGMA journal_mode = WAL;');
       await db.execute('PRAGMA busy_timeout = 5000;');
@@ -1728,10 +1695,9 @@ export class TauriTransportAdapter implements ITransportAdapter {
       return await this.browserFallback.request(options);
     }
 
-    let tauriFetch: TauriHttpModuleLike['fetch'];
+    let tauriFetch: typeof import('@tauri-apps/plugin-http').fetch;
     try {
-      const httpMod = await loadOptionalModule<TauriHttpModuleLike>('@tauri-apps/plugin-http');
-      tauriFetch = httpMod.fetch;
+      ({ fetch: tauriFetch } = await import('@tauri-apps/plugin-http'));
     } catch {
       return await this.browserFallback.request(options);
     }
@@ -1785,10 +1751,9 @@ export class TauriTransportAdapter implements ITransportAdapter {
       return await this.browserFallback.requestStream(options);
     }
 
-    let tauriFetch: TauriHttpModuleLike['fetch'];
+    let tauriFetch: typeof import('@tauri-apps/plugin-http').fetch;
     try {
-      const httpMod = await loadOptionalModule<TauriHttpModuleLike>('@tauri-apps/plugin-http');
-      tauriFetch = httpMod.fetch;
+      ({ fetch: tauriFetch } = await import('@tauri-apps/plugin-http'));
     } catch {
       return await this.browserFallback.requestStream(options);
     }
@@ -1936,13 +1901,13 @@ export class TauriFileAdapter implements IFileAdapter {
     if (platform === 'tauri-desktop') {
       try {
         const bytes = new Uint8Array(await blob.arrayBuffer());
-        const [dialogMod, fsMod] = await Promise.all([
-          loadOptionalModule<TauriDialogModuleLike>('@tauri-apps/plugin-dialog'),
-          loadOptionalModule<TauriFsModuleLike>('@tauri-apps/plugin-fs')
+        const [{ save }, { writeFile }] = await Promise.all([
+          import('@tauri-apps/plugin-dialog'),
+          import('@tauri-apps/plugin-fs')
         ]);
-        const targetPath = await dialogMod.save({ defaultPath: safeFileName });
+        const targetPath = await save({ defaultPath: safeFileName });
         if (!targetPath) return;
-        await fsMod.writeFile(targetPath, bytes);
+        await writeFile(targetPath, bytes);
         return;
       } catch {
         // 插件不可用时回退浏览器下载
@@ -1950,13 +1915,18 @@ export class TauriFileAdapter implements IFileAdapter {
     } else if (platform === 'tauri-android') {
       try {
         const bytes = new Uint8Array(await blob.arrayBuffer());
-        const fsMod = await loadOptionalModule<TauriFsModuleLike>('@tauri-apps/plugin-fs');
+        const { writeFile, BaseDirectory } = await import('@tauri-apps/plugin-fs');
         try {
-          await fsMod.writeFile(safeFileName, bytes, { baseDir: fsMod.BaseDirectory.Download });
+          await writeFile(safeFileName, bytes, { baseDir: BaseDirectory.Download });
           return;
         } catch {
-          await fsMod.writeFile(safeFileName, bytes, { baseDir: fsMod.BaseDirectory.Document });
-          return;
+          try {
+            await writeFile(safeFileName, bytes, { baseDir: BaseDirectory.Document });
+            return;
+          } catch {
+            await writeFile(safeFileName, bytes, { baseDir: BaseDirectory.AppLocalData });
+            return;
+          }
         }
       } catch {
         if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File !== 'undefined') {
