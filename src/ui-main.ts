@@ -6,7 +6,7 @@ import {
   BrowserFileAdapter,
   BrowserStorageAdapter,
   BrowserTransportAdapter,
-  createRuntimeAdapters,
+  createBrowserAdapters,
   type ApiNodeConfig,
   type ApprovedPackageEntry,
   type BrickEntry,
@@ -77,7 +77,7 @@ import { SimulationFactory } from './simulation';
  * 1. 浏览器运行时核心装配与依赖倒置注册表（零循环依赖）
  * ---------------------------------------------------------------------------- */
 
-export const adapters: RuntimeAdapters = createRuntimeAdapters();
+export const adapters: RuntimeAdapters = createBrowserAdapters();
 
 export const stores: SwarmStores = createStores(adapters, {
   sandboxHooks: {
