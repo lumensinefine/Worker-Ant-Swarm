@@ -1,6 +1,6 @@
 {
   "appId": "com.workerant.swarm",
-  "appName": "Worker Ant Swarm",
+  "appName": "工蚁系统",
   "webDir": "www",
   "server": {
     "androidScheme": "http",
