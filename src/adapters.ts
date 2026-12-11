@@ -220,8 +220,29 @@ export interface IdbNamespaceBinding {
  * 2. 三大可插拔适配器接口
  * ---------------------------------------------------------------------------- */
 
+export type RuntimePlatform = 'web' | 'capacitor' | 'tauri-desktop' | 'tauri-android' | 'headless';
+
+export interface CloudBridgeConfig {
+  baseUrl: string;
+  authToken?: string;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+}
+
+export interface ICloudBridgeAdapter {
+  isEnabled(): boolean;
+  getConfig(): CloudBridgeConfig | null;
+  setConfig(config: CloudBridgeConfig | null): void;
+  invokeRemote<T = unknown>(
+    endpointPath: string,
+    payload?: Record<string, unknown>,
+    signal?: AbortSignal | null
+  ): Promise<T>;
+}
+
 /** 持久化存储适配器（同步 KV + 异步结构化命名空间，可平替为 SQLite） */
 export interface IStorageAdapter {
+  ready?(): Promise<void>;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -286,6 +307,8 @@ export interface RuntimeAdapters {
   storage: IStorageAdapter;
   transport: ITransportAdapter;
   files: IFileAdapter;
+  cloud?: ICloudBridgeAdapter;
+  platform?: RuntimePlatform;
 }
 
 /* ----------------------------------------------------------------------------
@@ -375,6 +398,95 @@ function getCapacitor(): CapacitorGlobalLike | null {
 function isCapacitorNativeRuntime(): boolean {
   const cap = getCapacitor();
   return Boolean(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform());
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in globalThis || '__TAURI__' in globalThis);
+}
+
+export function detectRuntimePlatform(): RuntimePlatform {
+  if (typeof window === 'undefined') {
+    return 'headless';
+  }
+  if (isTauriRuntime()) {
+    const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
+    return /android/i.test(ua) ? 'tauri-android' : 'tauri-desktop';
+  }
+  if (isCapacitorNativeRuntime()) {
+    return 'capacitor';
+  }
+  return 'web';
+}
+
+/** 端云切分上云桥接适配器（默认关闭，零副作用） */
+export class CloudBridgeAdapter implements ICloudBridgeAdapter {
+  private config: CloudBridgeConfig | null;
+
+  constructor(
+    private readonly transport: ITransportAdapter,
+    initialConfig: CloudBridgeConfig | null = null
+  ) {
+    this.config = initialConfig ? { ...initialConfig } : null;
+  }
+
+  isEnabled(): boolean {
+    return Boolean(this.config && this.config.enabled === true && String(this.config.baseUrl || '').trim());
+  }
+
+  getConfig(): CloudBridgeConfig | null {
+    if (!this.config) return null;
+    return {
+      ...this.config,
+      headers: this.config.headers ? { ...this.config.headers } : undefined
+    };
+  }
+
+  setConfig(config: CloudBridgeConfig | null): void {
+    this.config = config
+      ? {
+          ...config,
+          headers: config.headers ? { ...config.headers } : undefined
+        }
+      : null;
+  }
+
+  async invokeRemote<T = unknown>(
+    endpointPath: string,
+    payload: Record<string, unknown> = {},
+    signal: AbortSignal | null = null
+  ): Promise<T> {
+    if (!this.isEnabled() || !this.config) {
+      throw new Error('云端桥接未启用或缺少 baseUrl 配置');
+    }
+    const base = String(this.config.baseUrl || '').trim().replace(/\/+$/, '');
+    const suffix = String(endpointPath || '').trim().replace(/^\/+/, '');
+    const url = suffix ? `${base}/${suffix}` : base;
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(this.config.headers ?? {})
+    };
+    const token = String(this.config.authToken || '').trim();
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const res = await this.transport.request({
+      url,
+      method: 'POST',
+      headers,
+      body: payload,
+      signal
+    });
+    if (!res.ok) {
+      throw new Error(`云端桥接请求失败 (HTTP ${res.status}): ${res.text.slice(0, 180)}`);
+    }
+    const rawText = res.text.trim();
+    if (!rawText) {
+      return {} as T;
+    }
+    return JSON.parse(rawText) as T;
+  }
 }
 
 function headersToRecord(headers: Headers | Record<string, string> | undefined | null): Record<string, string> {
@@ -1296,23 +1408,644 @@ export class NoopFileAdapter implements IFileAdapter {
 }
 
 /* ----------------------------------------------------------------------------
+ * 4.5 Tauri v2 桌面端与安卓端原生适配器实现（按需动态导入插件）
+ * ---------------------------------------------------------------------------- */
+
+interface TauriSqlDatabaseLike {
+  execute(query: string, bindValues?: unknown[]): Promise<unknown>;
+  select<T>(query: string, bindValues?: unknown[]): Promise<T>;
+}
+
+interface TauriSqlModuleLike {
+  default: {
+    load(path: string): Promise<TauriSqlDatabaseLike>;
+  };
+}
+
+interface TauriHttpModuleLike {
+  fetch(
+    input: string,
+    init?: RequestInit & { connectTimeout?: number }
+  ): Promise<Response>;
+}
+
+interface TauriDialogModuleLike {
+  save(options?: { defaultPath?: string }): Promise<string | null>;
+}
+
+interface TauriFsModuleLike {
+  writeFile(
+    path: string,
+    data: Uint8Array,
+    options?: { baseDir?: number }
+  ): Promise<void>;
+  BaseDirectory: {
+    Download: number;
+    Document: number;
+  };
+}
+
+function loadOptionalModule<T>(specifier: string): Promise<T> {
+  return import(/* @vite-ignore */ specifier) as Promise<T>;
+}
+
+/** Tauri v2 SQLite 持久化适配器（同步 KV 写穿缓存 + 首次自动迁移旧 IndexedDB/localStorage） */
+export class TauriStorageAdapter implements IStorageAdapter {
+  private static readonly MIGRATION_MARKER_KEY = '__worker_ant_migrated_idb_v1';
+
+  private readonly dbUrl: string;
+  private readonly fallback = new BrowserStorageAdapter();
+  private readonly kvCache = new Map<string, string>();
+  private dbPromise: Promise<TauriSqlDatabaseLike | null> | null = null;
+
+  constructor(dbUrl = 'sqlite:worker_ant_swarm.db') {
+    this.dbUrl = dbUrl;
+    if (isTauriRuntime()) {
+      void this.ready().catch(() => {});
+    }
+  }
+
+  private getDb(): Promise<TauriSqlDatabaseLike | null> {
+    if (!this.dbPromise) {
+      this.dbPromise = this.initDatabase();
+    }
+    return this.dbPromise;
+  }
+
+  private async initDatabase(): Promise<TauriSqlDatabaseLike | null> {
+    if (!isTauriRuntime()) {
+      return null;
+    }
+    try {
+      const sqlMod = await loadOptionalModule<TauriSqlModuleLike>('@tauri-apps/plugin-sql');
+      const db = await sqlMod.default.load(this.dbUrl);
+
+      await db.execute('PRAGMA journal_mode = WAL;');
+      await db.execute('PRAGMA busy_timeout = 5000;');
+      await db.execute(
+        'CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);'
+      );
+      await db.execute(
+        'CREATE TABLE IF NOT EXISTS records (namespace TEXT NOT NULL, record_key TEXT NOT NULL, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (namespace, record_key));'
+      );
+
+      await this.migrateLegacyStorageIfNeeded(db);
+
+      const kvRows = await db.select<Array<{ key: string; value: string }>>('SELECT key, value FROM kv_store');
+      for (const row of kvRows) {
+        if (!row || !row.key || row.key === TauriStorageAdapter.MIGRATION_MARKER_KEY) continue;
+        this.kvCache.set(row.key, row.value);
+        this.fallback.setItem(row.key, row.value);
+      }
+
+      return db;
+    } catch {
+      return null;
+    }
+  }
+
+  private async migrateLegacyStorageIfNeeded(db: TauriSqlDatabaseLike): Promise<void> {
+    const markerRows = await db.select<Array<{ value: string }>>(
+      'SELECT value FROM kv_store WHERE key = $1',
+      [TauriStorageAdapter.MIGRATION_MARKER_KEY]
+    );
+    if (markerRows.length > 0) {
+      return;
+    }
+
+    const now = Date.now();
+    if (typeof localStorage !== 'undefined') {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k || (!k.startsWith('worker_ant_') && k !== 'worker_ant_swarm_pool_v1')) continue;
+          const v = localStorage.getItem(k);
+          if (v === null) continue;
+          await db.execute(
+            'INSERT INTO kv_store (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+            [k, v, now]
+          );
+        }
+      } catch {
+        // 忽略受限存储遍历异常
+      }
+    }
+
+    const upsertRecord = async (namespace: string, recordKey: string, value: unknown): Promise<void> => {
+      if (value === null || value === undefined) return;
+      await db.execute(
+        'INSERT INTO records (namespace, record_key, value_json, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT(namespace, record_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at',
+        [namespace, recordKey, JSON.stringify(value), now]
+      );
+    };
+
+    try {
+      const latestCheckpoint = await this.fallback.readRecord('checkpoints', 'latest');
+      if (latestCheckpoint !== null) {
+        await upsertRecord('checkpoints', 'latest', latestCheckpoint);
+      }
+    } catch {
+      // 忽略单命名空间迁移异常
+    }
+
+    try {
+      const skills = await this.fallback.listRecords<{ id?: string }>('skills');
+      for (const item of skills) {
+        if (item && typeof item.id === 'string' && item.id) {
+          await upsertRecord('skills', item.id, item);
+        }
+      }
+    } catch {
+      // 忽略单命名空间迁移异常
+    }
+
+    try {
+      const bricks = await this.fallback.listRecords<{ id?: string }>('bricks');
+      for (const item of bricks) {
+        if (item && typeof item.id === 'string' && item.id) {
+          await upsertRecord('bricks', item.id, item);
+        }
+      }
+    } catch {
+      // 忽略单命名空间迁移异常
+    }
+
+    try {
+      const memoryProfile = await this.fallback.readRecord('memory', 'profile');
+      if (memoryProfile !== null) {
+        await upsertRecord('memory', 'profile', memoryProfile);
+      }
+    } catch {
+      // 忽略单命名空间迁移异常
+    }
+
+    await db.execute(
+      'INSERT INTO kv_store (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+      [TauriStorageAdapter.MIGRATION_MARKER_KEY, '1', now]
+    );
+  }
+
+  async ready(): Promise<void> {
+    await this.getDb();
+  }
+
+  getItem(key: string): string | null {
+    if (this.kvCache.has(key)) {
+      return this.kvCache.get(key) ?? null;
+    }
+    return this.fallback.getItem(key);
+  }
+
+  setItem(key: string, value: string): void {
+    const strVal = String(value);
+    this.kvCache.set(key, strVal);
+    this.fallback.setItem(key, strVal);
+    void this.getDb()
+      .then(db => {
+        if (!db) return;
+        return db.execute(
+          'INSERT INTO kv_store (key, value, updated_at) VALUES ($1, $2, $3) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+          [key, strVal, Date.now()]
+        );
+      })
+      .catch(() => {});
+  }
+
+  removeItem(key: string): void {
+    this.kvCache.delete(key);
+    this.fallback.removeItem(key);
+    void this.getDb()
+      .then(db => {
+        if (!db) return;
+        return db.execute('DELETE FROM kv_store WHERE key = $1', [key]);
+      })
+      .catch(() => {});
+  }
+
+  async readRecord<T = unknown>(namespace: string, key: string): Promise<T | null> {
+    const db = await this.getDb();
+    if (!db) {
+      return await this.fallback.readRecord<T>(namespace, key);
+    }
+    try {
+      const rows = await db.select<Array<{ value_json: string }>>(
+        'SELECT value_json FROM records WHERE namespace = $1 AND record_key = $2',
+        [namespace, key]
+      );
+      if (rows.length === 0) return null;
+      return JSON.parse(rows[0].value_json) as T;
+    } catch {
+      return await this.fallback.readRecord<T>(namespace, key);
+    }
+  }
+
+  async writeRecord<T = unknown>(namespace: string, key: string, value: T): Promise<void> {
+    const db = await this.getDb();
+    if (!db) {
+      await this.fallback.writeRecord(namespace, key, value);
+      return;
+    }
+    try {
+      await db.execute(
+        'INSERT INTO records (namespace, record_key, value_json, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT(namespace, record_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at',
+        [namespace, key, JSON.stringify(value), Date.now()]
+      );
+    } catch {
+      await this.fallback.writeRecord(namespace, key, value);
+    }
+  }
+
+  async deleteRecord(namespace: string, key: string): Promise<void> {
+    const db = await this.getDb();
+    if (!db) {
+      await this.fallback.deleteRecord(namespace, key);
+      return;
+    }
+    try {
+      await db.execute('DELETE FROM records WHERE namespace = $1 AND record_key = $2', [namespace, key]);
+    } catch {
+      await this.fallback.deleteRecord(namespace, key);
+    }
+  }
+
+  async listRecords<T = unknown>(namespace: string): Promise<T[]> {
+    const db = await this.getDb();
+    if (!db) {
+      return await this.fallback.listRecords<T>(namespace);
+    }
+    try {
+      const rows = await db.select<Array<{ value_json: string }>>(
+        'SELECT value_json FROM records WHERE namespace = $1 ORDER BY updated_at DESC',
+        [namespace]
+      );
+      const out: T[] = [];
+      for (const row of rows) {
+        try {
+          out.push(JSON.parse(row.value_json) as T);
+        } catch {
+          // 跳过损坏的单条 JSON 记录
+        }
+      }
+      return out;
+    } catch {
+      return await this.fallback.listRecords<T>(namespace);
+    }
+  }
+
+  async clearNamespace(namespace: string): Promise<void> {
+    const db = await this.getDb();
+    if (!db) {
+      await this.fallback.clearNamespace(namespace);
+      return;
+    }
+    try {
+      await db.execute('DELETE FROM records WHERE namespace = $1', [namespace]);
+    } catch {
+      await this.fallback.clearNamespace(namespace);
+    }
+  }
+}
+
+/** Tauri v2 原生 HTTP 通信适配器（免 CORS，支持本机 127.0.0.1 与流式读取） */
+export class TauriTransportAdapter implements ITransportAdapter {
+  private readonly browserFallback = new BrowserTransportAdapter();
+
+  isNative(): boolean {
+    return isTauriRuntime();
+  }
+
+  isOnline(): boolean {
+    return this.browserFallback.isOnline();
+  }
+
+  waitForOnline(signal: AbortSignal | null = null, maxWaitMs = 180000): Promise<boolean> {
+    return this.browserFallback.waitForOnline(signal, maxWaitMs);
+  }
+
+  async request(options: TransportRequestOptions): Promise<TransportResponse> {
+    if (options.signal?.aborted) throw createAbortError();
+    if (!isTauriRuntime()) {
+      return await this.browserFallback.request(options);
+    }
+
+    let tauriFetch: TauriHttpModuleLike['fetch'];
+    try {
+      const httpMod = await loadOptionalModule<TauriHttpModuleLike>('@tauri-apps/plugin-http');
+      tauriFetch = httpMod.fetch;
+    } catch {
+      return await this.browserFallback.request(options);
+    }
+
+    const connectTimeout = Math.max(1000, Number(options.connectTimeoutMs) || 30000);
+    const timeoutMs = Math.max(1000, Number(options.readTimeoutMs) || 180000);
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const onOuterAbort = (): void => ctrl.abort();
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
+
+    try {
+      const serializedBody =
+        options.body === null || options.body === undefined
+          ? undefined
+          : typeof options.body === 'string'
+          ? options.body
+          : JSON.stringify(options.body);
+
+      const res = await tauriFetch(options.url, {
+        method: options.method ?? 'GET',
+        headers: options.headers,
+        body: serializedBody,
+        signal: ctrl.signal,
+        connectTimeout
+      });
+      const text = await res.text();
+      return {
+        ok: res.ok,
+        status: res.status,
+        text,
+        headers: headersToRecord(res.headers)
+      };
+    } catch (err) {
+      if (options.signal?.aborted) throw createAbortError();
+      if (timedOut) throw createTimeoutError(timeoutMs, options.url);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onOuterAbort);
+    }
+  }
+
+  async requestStream(options: TransportStreamOptions): Promise<TransportStreamResult> {
+    if (options.signal?.aborted) throw createAbortError();
+    if (!isTauriRuntime()) {
+      return await this.browserFallback.requestStream(options);
+    }
+
+    let tauriFetch: TauriHttpModuleLike['fetch'];
+    try {
+      const httpMod = await loadOptionalModule<TauriHttpModuleLike>('@tauri-apps/plugin-http');
+      tauriFetch = httpMod.fetch;
+    } catch {
+      return await this.browserFallback.requestStream(options);
+    }
+
+    const connectTimeout = Math.max(1000, Number(options.connectTimeoutMs) || 30000);
+    const headTimeoutMs = Math.max(1000, Number(options.readTimeoutMs) || 180000);
+    const idleTimeoutMs = Math.max(5000, Number(options.idleTimeoutMs) || 180000);
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const onOuterAbort = (): void => ctrl.abort();
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    const headTimer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, headTimeoutMs);
+
+    try {
+      const serializedBody =
+        options.body === null || options.body === undefined
+          ? undefined
+          : typeof options.body === 'string'
+          ? options.body
+          : JSON.stringify(options.body);
+
+      const res = await tauriFetch(options.url, {
+        method: options.method ?? 'POST',
+        headers: options.headers,
+        body: serializedBody,
+        signal: ctrl.signal,
+        connectTimeout
+      });
+      clearTimeout(headTimer);
+
+      const resHeaders = headersToRecord(res.headers);
+      if (!res.ok || !res.body || typeof res.body.getReader !== 'function') {
+        const text = await res.text();
+        if (res.ok && text) {
+          options.onChunk?.(text);
+        }
+        return {
+          ok: res.ok,
+          status: res.status,
+          text,
+          headers: resHeaders,
+          streamed: false
+        };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let fullText = '';
+
+      const readNext = (): Promise<ReadableStreamReadResult<Uint8Array>> =>
+        new Promise((resolve, reject) => {
+          if (options.signal?.aborted) {
+            reject(createAbortError());
+            return;
+          }
+          let settled = false;
+          const cleanup = (): void => {
+            clearTimeout(idleTimer);
+            options.signal?.removeEventListener('abort', onStreamAbort);
+          };
+          const onStreamAbort = (): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reader.cancel().catch(() => {});
+            reject(createAbortError());
+          };
+          const idleTimer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reader.cancel().catch(() => {});
+            reject(createTimeoutError(idleTimeoutMs, options.url));
+          }, idleTimeoutMs);
+
+          options.signal?.addEventListener('abort', onStreamAbort, { once: true });
+          reader.read().then(
+            chunk => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve(chunk);
+            },
+            err => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              reject(options.signal?.aborted ? createAbortError() : err);
+            }
+          );
+        });
+
+      try {
+        while (true) {
+          const { done, value } = await readNext();
+          if (done) break;
+          const piece = decoder.decode(value, { stream: true });
+          if (piece) {
+            fullText += piece;
+            options.onChunk?.(piece);
+          }
+        }
+        const tail = decoder.decode();
+        if (tail) {
+          fullText += tail;
+          options.onChunk?.(tail);
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // 忽略释放锁异常
+        }
+      }
+
+      return {
+        ok: true,
+        status: res.status,
+        text: fullText,
+        headers: resHeaders,
+        streamed: true
+      };
+    } catch (err) {
+      if (options.signal?.aborted) throw createAbortError();
+      if (timedOut) throw createTimeoutError(headTimeoutMs, options.url);
+      throw err;
+    } finally {
+      clearTimeout(headTimer);
+      options.signal?.removeEventListener('abort', onOuterAbort);
+    }
+  }
+}
+
+/** Tauri v2 桌面端与安卓端文件适配器（桌面另存对话框 / 安卓 Download 目录 + 浏览器回退） */
+export class TauriFileAdapter implements IFileAdapter {
+  private readonly browserFallback = new BrowserFileAdapter();
+
+  async exportBlob(blob: Blob, fileName: string): Promise<void> {
+    const safeFileName = String(fileName || 'export.txt').replace(/[\\/:*?"<>|]+/g, '_');
+    const platform = detectRuntimePlatform();
+
+    if (platform === 'tauri-desktop') {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const [dialogMod, fsMod] = await Promise.all([
+          loadOptionalModule<TauriDialogModuleLike>('@tauri-apps/plugin-dialog'),
+          loadOptionalModule<TauriFsModuleLike>('@tauri-apps/plugin-fs')
+        ]);
+        const targetPath = await dialogMod.save({ defaultPath: safeFileName });
+        if (!targetPath) return;
+        await fsMod.writeFile(targetPath, bytes);
+        return;
+      } catch {
+        // 插件不可用时回退浏览器下载
+      }
+    } else if (platform === 'tauri-android') {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const fsMod = await loadOptionalModule<TauriFsModuleLike>('@tauri-apps/plugin-fs');
+        try {
+          await fsMod.writeFile(safeFileName, bytes, { baseDir: fsMod.BaseDirectory.Download });
+          return;
+        } catch {
+          await fsMod.writeFile(safeFileName, bytes, { baseDir: fsMod.BaseDirectory.Document });
+          return;
+        }
+      } catch {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof File !== 'undefined') {
+          try {
+            const shareFile = new File([blob], safeFileName, {
+              type: blob.type || 'application/octet-stream'
+            });
+            await navigator.share({ title: safeFileName, files: [shareFile] });
+            return;
+          } catch (shareErr) {
+            const msg = String(shareErr instanceof Error ? shareErr.message : shareErr ?? '');
+            if (/cancel|dismiss|abort/i.test(msg)) return;
+          }
+        }
+      }
+    }
+
+    await this.browserFallback.exportBlob(blob, safeFileName);
+  }
+
+  async exportText(content: string, fileName: string, mimeType = 'text/plain;charset=utf-8'): Promise<void> {
+    const blob = new Blob([content], { type: mimeType });
+    await this.exportBlob(blob, fileName);
+  }
+
+  createZipBlob(entries: ZipEntryInput[]): Promise<Blob> {
+    return this.browserFallback.createZipBlob(entries);
+  }
+
+  readZipTextEntries(source: Blob | ArrayBuffer | Uint8Array): Promise<Array<{ path: string; content: string }>> {
+    return this.browserFallback.readZipTextEntries(source);
+  }
+
+  acquireWakeLock(): Promise<void> {
+    return this.browserFallback.acquireWakeLock();
+  }
+
+  releaseWakeLock(): Promise<void> {
+    return this.browserFallback.releaseWakeLock();
+  }
+}
+
+/* ----------------------------------------------------------------------------
  * 5. 运行时适配器工厂函数
  * ---------------------------------------------------------------------------- */
 
 /** 创建默认浏览器 / Capacitor 运行时适配器组合 */
 export function createBrowserAdapters(overrides: Partial<RuntimeAdapters> = {}): RuntimeAdapters {
+  const transport = overrides.transport ?? new BrowserTransportAdapter();
   return {
     storage: overrides.storage ?? new BrowserStorageAdapter(),
-    transport: overrides.transport ?? new BrowserTransportAdapter(),
-    files: overrides.files ?? new BrowserFileAdapter()
+    transport,
+    files: overrides.files ?? new BrowserFileAdapter(),
+    cloud: overrides.cloud ?? new CloudBridgeAdapter(transport),
+    platform: overrides.platform ?? detectRuntimePlatform()
+  };
+}
+
+/** 创建 Tauri v2 桌面端与安卓端原生运行时适配器组合 */
+export function createTauriAdapters(overrides: Partial<RuntimeAdapters> = {}): RuntimeAdapters {
+  const transport = overrides.transport ?? new TauriTransportAdapter();
+  return {
+    storage: overrides.storage ?? new TauriStorageAdapter(),
+    transport,
+    files: overrides.files ?? new TauriFileAdapter(),
+    cloud: overrides.cloud ?? new CloudBridgeAdapter(transport),
+    platform: overrides.platform ?? detectRuntimePlatform()
   };
 }
 
 /** 创建纯内存 / 无头同构运行时适配器组合（Node.js 20+ 与单测） */
 export function createHeadlessAdapters(overrides: Partial<RuntimeAdapters> = {}): RuntimeAdapters {
+  const transport = overrides.transport ?? new FetchTransportAdapter();
   return {
     storage: overrides.storage ?? new MemoryStorageAdapter(),
-    transport: overrides.transport ?? new FetchTransportAdapter(),
-    files: overrides.files ?? new NoopFileAdapter()
+    transport,
+    files: overrides.files ?? new NoopFileAdapter(),
+    cloud: overrides.cloud ?? new CloudBridgeAdapter(transport),
+    platform: overrides.platform ?? 'headless'
   };
+}
+
+/** 按当前运行环境自动选择最优适配器组合 */
+export function createRuntimeAdapters(overrides: Partial<RuntimeAdapters> = {}): RuntimeAdapters {
+  if (typeof window === 'undefined') {
+    return createHeadlessAdapters(overrides);
+  }
+  if (isTauriRuntime()) {
+    return createTauriAdapters(overrides);
+  }
+  return createBrowserAdapters(overrides);
 }
