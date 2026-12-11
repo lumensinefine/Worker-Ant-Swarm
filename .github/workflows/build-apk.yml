@@ -26,11 +26,11 @@ jobs:
         with:
           node-version: '26.15.0'
 
-      - name: Setup Java 25 (Temurin)
+      - name: Setup Java 17 (Temurin)
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '25'
+          java-version: '17'
 
       - name: Install dependencies
         run: npm install
