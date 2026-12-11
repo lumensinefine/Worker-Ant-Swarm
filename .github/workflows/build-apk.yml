@@ -10,7 +10,7 @@ on:
       app_version:
         description: 'Android APK Version Name'
         required: false
-        default: '1.1.0'
+        default: '迪迦版'
         type: string
 
 jobs:
@@ -19,18 +19,18 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 26.15.0
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26.15.0'
 
-      - name: Setup Java 17 (Temurin)
-        uses: actions/setup-java@v4
+      - name: Setup Java 25 (Temurin)
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '25'
 
       - name: Install dependencies
         run: npm install
@@ -52,7 +52,7 @@ jobs:
 
       - name: Configure Android manifest and network security
         env:
-          APP_VERSION: ${{ github.event.inputs.app_version || '1.1.0' }}
+          APP_VERSION: ${{ github.event.inputs.app_version || '迪迦版' }}
         run: node scripts/prepare-apk.mjs --android-only
 
       - name: Build Android Debug APK
@@ -63,11 +63,11 @@ jobs:
 
       - name: Rename Debug APK artifact
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk WorkerAntSwarm-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk 工蚁系统.apk
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: WorkerAntSwarm-debug-apk
-          path: WorkerAntSwarm-debug.apk
+          name: 工蚁系统
+          path: 工蚁系统.apk
           retention-days: 14
