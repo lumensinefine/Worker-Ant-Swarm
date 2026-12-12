@@ -59,11 +59,11 @@
       static readonly DICTS: Record<LangCode, I18nDictNode> = {
         'zh-CN': {
           meta: {
-            pageTitle: '工蚁系统 · Worker Ant Swarm 2.2.0 正式版'
+            pageTitle: '工蚁系统 · Worker Ant Swarm 3.0.0 正式版'
           },
           header: {
             brandTitle: '工蚁系统 · 全能 AI 团队',
-            versionBadge: '2.2.0 正式版',
+            versionBadge: '3.0.0 正式版',
             valueTag: '全员无记忆 · 共识共创 · 纯净交付 · 过程档案可查',
             subtitle: '甲方提需求与红线 · 产品经理与异构评审团凝聚共识 · 成品纯净无痕，全流程工作档案按需导出',
             langToggle: '🌐 语言：中文',
@@ -795,7 +795,7 @@
             antDesc: '写初稿 · 随时升岗'
           },
           manual: {
-            title: '工蚁系统 2.2.0 正式版 使用说明书 & 常见问题答疑',
+            title: '工蚁系统 3.0.0 正式版 使用说明书 & 常见问题答疑',
             subtitle: '从零配置团队、批量导入 API、掌控共识辩论、大型项目防缩水接力到双轨交付归档的完整指南',
             tabAll: '📚 全部内容',
             tabQuickstart: '🚀 快速上手',
@@ -1009,11 +1009,11 @@
         },
         'en-US': {
           meta: {
-            pageTitle: 'Worker Ant Swarm 2.2.0 Release · Stateless AI Delivery Team'
+            pageTitle: 'Worker Ant Swarm 3.0.0 Release · Stateless AI Delivery Team'
           },
           header: {
             brandTitle: 'Worker Ant Swarm',
-            versionBadge: '2.2.0 Release',
+            versionBadge: '3.0.0 Release',
             valueTag: 'Stateless Agents · Consensus Debate · Clean Delivery · Full Audit',
             subtitle: 'Set your brief & redlines · PM and cross-model reviewers reach consensus · Ship spotless deliverables with optional audit archive',
             langToggle: '🌐 Language: English',
@@ -1745,7 +1745,7 @@
             antDesc: 'Draft · Flexible Role'
           },
           manual: {
-            title: 'Worker Ant Swarm 2.2.0 Release · User Manual & FAQ',
+            title: 'Worker Ant Swarm 3.0.0 Release · User Manual & FAQ',
             subtitle: 'Complete guide to setting up your team, batch importing APIs, consensus debates, auto-segmentation & dual-track exports',
             tabAll: '📚 All',
             tabQuickstart: '🚀 Quick Start',

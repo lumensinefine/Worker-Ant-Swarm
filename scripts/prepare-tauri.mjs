@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -6,10 +7,14 @@ import zlib from 'node:zlib';
 const ROOT_DIR = process.cwd();
 const TAURI_DIR = path.join(ROOT_DIR, 'src-tauri');
 const ICON_PATH = path.join(TAURI_DIR, 'icons', 'app-icon.png');
+const ICON_SVG_PATH = path.join(TAURI_DIR, 'icons', 'app-icon.svg');
 const ANDROID_MAIN_DIR = path.join(TAURI_DIR, 'gen', 'android', 'app', 'src', 'main');
 const MANIFEST_PATH = path.join(ANDROID_MAIN_DIR, 'AndroidManifest.xml');
 const NETWORK_SECURITY_PATH = path.join(ANDROID_MAIN_DIR, 'res', 'xml', 'network_security_config.xml');
 const STRINGS_XML_PATH = path.join(ANDROID_MAIN_DIR, 'res', 'values', 'strings.xml');
+const ANDROID_APP_GRADLE_PATH = path.join(TAURI_DIR, 'gen', 'android', 'app', 'build.gradle.kts');
+const IC_LAUNCHER_BG_PATH = path.join(ANDROID_MAIN_DIR, 'res', 'values', 'ic_launcher_background.xml');
+const ANDROID_JAVA_DIR = path.join(ANDROID_MAIN_DIR, 'java');
 
 const REQUIRED_PERMISSIONS = [
   'android.permission.INTERNET',
@@ -102,96 +107,203 @@ function blendPixel(rgba, width, height, x, y, r, g, b, a) {
   rgba[idx + 3] = 255;
 }
 
-/**
- * 计算点到正六边形（尖顶朝上）的有符号距离（负值在内部）
- */
-function sdHexagon(px, py, radius) {
-  const kx = -0.866025404;
-  const ky = 0.5;
-  const kz = 0.577350269;
-  let x = Math.abs(px);
-  let y = Math.abs(py);
-  const dot = 2 * Math.min(kx * x + ky * y, 0);
-  x -= dot * kx;
-  y -= dot * ky;
-  const clampedX = Math.max(-kz * radius, Math.min(kz * radius, x));
-  x -= clampedX;
-  y -= radius;
-  return Math.hypot(x, y) * Math.sign(y);
+function sdRoundedBox(px, py, bx, by, r) {
+  const qx = Math.abs(px) - bx + r;
+  const qy = Math.abs(py) - by + r;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+}
+
+function sdSegment(px, py, ax, ay, bx, by, r) {
+  const pax = px - ax;
+  const pay = py - ay;
+  const bax = bx - ax;
+  const bay = by - ay;
+  const denom = bax * bax + bay * bay || 1;
+  const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / denom));
+  return Math.hypot(pax - bax * h, pay - bay * h) - r;
+}
+
+function sdEllipseApprox(px, py, rx, ry) {
+  const nx = px / rx;
+  const ny = py / ry;
+  return (Math.hypot(nx, ny) - 1) * Math.min(rx, ry);
 }
 
 /**
- * 计算点到菱形的有符号距离（负值在内部）
+ * 尝试在线拉取官方 Noto Color Emoji 蚂蚁矢量 SVG（双镜像兜底）
  */
-function sdDiamond(px, py, rx, ry) {
-  const nx = Math.abs(px) / rx;
-  const ny = Math.abs(py) / ry;
-  return (nx + ny - 1) * Math.min(rx, ry) * 0.70710678;
+async function fetchNotoAntSvgInner() {
+  const urls = [
+    'https://cdn.jsdelivr.net/gh/googlefonts/noto-emoji@main/svg/emoji_u1f41c.svg',
+    'https://raw.githubusercontent.com/googlefonts/noto-emoji/main/svg/emoji_u1f41c.svg'
+  ];
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+      if (!res.ok) continue;
+      const text = await res.text();
+      const svgOpenMatch = text.match(/<svg\b([^>]*)>/i);
+      const svgCloseIdx = text.lastIndexOf('</svg>');
+      if (!svgOpenMatch || svgCloseIdx < 0) continue;
+
+      const attrs = svgOpenMatch[1] || '';
+      const vbMatch = attrs.match(/\bviewBox\s*=\s*["']([^"']+)["']/i);
+      const viewBox = vbMatch ? vbMatch[1].trim() : '0 0 128 128';
+      const innerStart = svgOpenMatch.index + svgOpenMatch[0].length;
+      const inner = text.slice(innerStart, svgCloseIdx).trim();
+      if (!inner) continue;
+      return { viewBox, inner };
+    } catch {
+      // 忽略单源拉取失败，尝试下一镜像
+    }
+  }
+  return null;
 }
 
 /**
- * 生成 512x512 RGBA 工蚁系统几何徽章 PNG 图标
+ * 纯 Node 回退渲染：绘制 1024x1024 深色琥珀描边圆角底 + 居中深琥珀蚂蚁剪影
  */
-function generateAppIcon() {
-  const width = 512;
-  const height = 512;
+function renderFallbackAntPng() {
+  const width = 1024;
+  const height = 1024;
   const cx = width / 2;
   const cy = height / 2;
   const rgba = Buffer.alloc(width * height * 4);
 
-  // 1. 深靛蓝背景 (#0f172a) 叠加轻微中心径向高光
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const idx = (y * width + x) * 4;
-      const dist = Math.hypot(x - cx, y - cy) / 360;
-      const glow = Math.max(0, 1 - dist);
-      rgba[idx] = Math.min(255, Math.round(15 + glow * 14));
-      rgba[idx + 1] = Math.min(255, Math.round(23 + glow * 18));
-      rgba[idx + 2] = Math.min(255, Math.round(42 + glow * 28));
-      rgba[idx + 3] = 255;
-    }
-  }
-
-  // 2. 居中圆角六边形外框与琥珀金 (#f59e0b) 工蚁几何徽章
-  const cornerR = 24;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
       const dx = x - cx;
       const dy = y - cy;
+      const dist = Math.hypot(dx, dy) / 540;
+      const glow = Math.max(0, 1 - dist);
 
-      const dOuterHex = sdHexagon(dx, dy, 178) - cornerR;
-      const dInnerHex = sdHexagon(dx, dy, 148) - cornerR * 0.85;
+      rgba[idx] = Math.min(255, Math.round(15 + glow * 22));
+      rgba[idx + 1] = Math.min(255, Math.round(23 + glow * 16));
+      rgba[idx + 2] = Math.min(255, Math.round(42 + glow * 6));
+      rgba[idx + 3] = 255;
 
-      // 琥珀金外六边形边框
-      if (dOuterHex < 1.5 && dInnerHex > -1.5) {
-        const aOuter = Math.max(0, Math.min(1, 0.5 - dOuterHex / 2));
-        const aInner = Math.max(0, Math.min(1, 0.5 + dInnerHex / 2));
-        blendPixel(rgba, width, height, x, y, 245, 158, 11, Math.min(aOuter, aInner));
+      const dBox = sdRoundedBox(dx, dy, 424, 424, 188);
+      if (dBox < 1.5) {
+        const aFill = Math.max(0, Math.min(1, 0.5 - dBox / 2)) * 0.15;
+        blendPixel(rgba, width, height, x, y, 245, 158, 11, aFill);
+      }
+      const dBorder = Math.abs(dBox) - 10;
+      if (dBorder < 1.5) {
+        const aBorder = Math.max(0, Math.min(1, 0.5 - dBorder / 2)) * 0.42;
+        blendPixel(rgba, width, height, x, y, 245, 158, 11, aBorder);
       }
 
-      // 内部工蚁三节几何菱形徽章（头 / 胸 / 腹）
-      const dHead = sdDiamond(dx, dy + 72, 34, 30) - 6;
-      const dThorax = sdDiamond(dx, dy - 4, 48, 42) - 8;
-      const dAbdomen = sdDiamond(dx, dy - 82, 58, 46) - 10;
-      const dAnt = Math.min(dHead, dThorax, dAbdomen);
+      // 蚂蚁主体（头、胸、腹 + 触角与六足）
+      const dHead = sdEllipseApprox(dx, dy + 150, 56, 52);
+      const dThorax = sdEllipseApprox(dx, dy + 14, 62, 76);
+      const dAbdomen = sdEllipseApprox(dx, dy - 166, 94, 112);
+
+      const dAntL1 = sdSegment(dx, dy, -26, -192, -88, -268, 10);
+      const dAntL2 = sdSegment(dx, dy, -88, -268, -138, -252, 8);
+      const dAntR1 = sdSegment(dx, dy, 26, -192, 88, -268, 10);
+      const dAntR2 = sdSegment(dx, dy, 88, -268, 138, -252, 8);
+
+      const dLegL1a = sdSegment(dx, dy, -44, -46, -148, -116, 11);
+      const dLegL1b = sdSegment(dx, dy, -148, -116, -218, -162, 9);
+      const dLegR1a = sdSegment(dx, dy, 44, -46, 148, -116, 11);
+      const dLegR1b = sdSegment(dx, dy, 148, -116, 218, -162, 9);
+
+      const dLegL2a = sdSegment(dx, dy, -54, 10, -172, 6, 11);
+      const dLegL2b = sdSegment(dx, dy, -172, 6, -242, 48, 9);
+      const dLegR2a = sdSegment(dx, dy, 54, 10, 172, 6, 11);
+      const dLegR2b = sdSegment(dx, dy, 172, 6, 242, 48, 9);
+
+      const dLegL3a = sdSegment(dx, dy, -48, 66, -158, 136, 11);
+      const dLegL3b = sdSegment(dx, dy, -158, 136, -224, 216, 9);
+      const dLegR3a = sdSegment(dx, dy, 48, 66, 158, 136, 11);
+      const dLegR3b = sdSegment(dx, dy, 158, 136, 224, 216, 9);
+
+      const dAnt = Math.min(
+        dHead,
+        dThorax,
+        dAbdomen,
+        dAntL1,
+        dAntL2,
+        dAntR1,
+        dAntR2,
+        dLegL1a,
+        dLegL1b,
+        dLegR1a,
+        dLegR1b,
+        dLegL2a,
+        dLegL2b,
+        dLegR2a,
+        dLegR2b,
+        dLegL3a,
+        dLegL3b,
+        dLegR3a,
+        dLegR3b
+      );
 
       if (dAnt < 1.5) {
         const aAnt = Math.max(0, Math.min(1, 0.5 - dAnt / 2));
-        blendPixel(rgba, width, height, x, y, 245, 158, 11, aAnt);
+        blendPixel(rgba, width, height, x, y, 217, 119, 6, aAnt);
       }
 
-      // 中心亮琥珀核心点 (#fde68a)
-      const dCore = Math.hypot(dx, dy + 4) - 14;
-      if (dCore < 1.5) {
-        const aCore = Math.max(0, Math.min(1, 0.5 - dCore / 2));
-        blendPixel(rgba, width, height, x, y, 253, 230, 138, aCore);
+      const dHighlight = Math.min(
+        sdEllipseApprox(dx + 16, dy + 162, 16, 12),
+        sdEllipseApprox(dx + 22, dy - 144, 26, 36)
+      );
+      if (dHighlight < 1.5) {
+        const aHi = Math.max(0, Math.min(1, 0.5 - dHighlight / 2)) * 0.45;
+        blendPixel(rgba, width, height, x, y, 253, 230, 138, aHi);
       }
     }
   }
 
+  return encodeRgbaPng(width, height, rgba);
+}
+
+/**
+ * 生成 1024x1024 高清深色琥珀描边圆角底 + 蚂蚁 Emoji PNG 图标
+ */
+async function generateAppIcon() {
   fs.mkdirSync(path.dirname(ICON_PATH), { recursive: true });
-  fs.writeFileSync(ICON_PATH, encodeRgbaPng(width, height, rgba));
-  console.log(`[prepare-tauri] 已生成 512x512 应用图标: ${path.relative(ROOT_DIR, ICON_PATH)}`);
+
+  const notoAnt = await fetchNotoAntSvgInner();
+  const antLayer = notoAnt
+    ? `<svg x="222" y="222" width="580" height="580" viewBox="${notoAnt.viewBox}" preserveAspectRatio="xMidYMid meet">\n${notoAnt.inner}\n  </svg>`
+    : '<text x="512" y="548" text-anchor="middle" dominant-baseline="central" font-size="480" font-family="Noto Color Emoji, Apple Color Emoji, Segoe UI Emoji, sans-serif">🐜</text>';
+
+  const svgContent = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">',
+    '  <defs>',
+    '    <radialGradient id="amberGlow" cx="50%" cy="46%" r="58%">',
+    '      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22" />',
+    '      <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.06" />',
+    '      <stop offset="100%" stop-color="#0f172a" stop-opacity="0" />',
+    '    </radialGradient>',
+    '  </defs>',
+    '  <rect width="1024" height="1024" fill="#0f172a" />',
+    '  <rect width="1024" height="1024" fill="url(#amberGlow)" />',
+    '  <rect x="88" y="88" width="848" height="848" rx="188" fill="rgba(245, 158, 11, 0.15)" stroke="rgba(245, 158, 11, 0.42)" stroke-width="20" />',
+    `  ${antLayer}`,
+    '</svg>',
+    ''
+  ].join('\n');
+
+  fs.writeFileSync(ICON_SVG_PATH, svgContent, 'utf8');
+
+  try {
+    execFileSync('rsvg-convert', ['-w', '1024', '-h', '1024', '-o', ICON_PATH, ICON_SVG_PATH], {
+      stdio: 'pipe'
+    });
+    console.log(
+      `[prepare-tauri] 已通过 rsvg-convert 生成 1024x1024 蚂蚁图标 (${notoAnt ? 'Noto Vector SVG' : 'Emoji Font'}): ${path.relative(ROOT_DIR, ICON_PATH)}`
+    );
+  } catch {
+    fs.writeFileSync(ICON_PATH, renderFallbackAntPng());
+    console.log(
+      `[prepare-tauri] 未检测到 rsvg-convert，已回退纯 Node 渲染 1024x1024 蚂蚁剪影图标: ${path.relative(ROOT_DIR, ICON_PATH)}`
+    );
+  }
 }
 
 /**
@@ -245,8 +357,113 @@ function patchAndroidManifestContent(manifestContent) {
   return updated;
 }
 
+function escapeKotlinString(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$');
+}
+
+function findFileRecursive(dirPath, targetFileName) {
+  if (!fs.existsSync(dirPath)) return null;
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isFile() && entry.name === targetFileName) {
+      return fullPath;
+    }
+    if (entry.isDirectory()) {
+      const hit = findFileRecursive(fullPath, targetFileName);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function buildMainActivityKotlin(packageLine) {
+  return [
+    packageLine,
+    '',
+    'import android.graphics.Color',
+    'import android.graphics.drawable.ColorDrawable',
+    'import android.os.Bundle',
+    'import android.view.View',
+    'import android.view.ViewGroup',
+    'import android.webkit.WebView',
+    'import androidx.core.view.ViewCompat',
+    'import androidx.core.view.WindowCompat',
+    'import androidx.core.view.WindowInsetsCompat',
+    'import kotlin.math.ceil',
+    '',
+    'class MainActivity : TauriActivity() {',
+    '    private var cachedTopDp: Int = 34',
+    '    private var cachedBottomDp: Int = 0',
+    '',
+    '    override fun onCreate(savedInstanceState: Bundle?) {',
+    '        super.onCreate(savedInstanceState)',
+    '        WindowCompat.setDecorFitsSystemWindows(window, false)',
+    '        @Suppress("DEPRECATION")',
+    '        window.statusBarColor = Color.TRANSPARENT',
+    '        @Suppress("DEPRECATION")',
+    '        window.navigationBarColor = Color.parseColor("#020617")',
+    '        window.setBackgroundDrawable(ColorDrawable(Color.parseColor("#020617")))',
+    '',
+    '        WindowCompat.getInsetsController(window, window.decorView).apply {',
+    '            isAppearanceLightStatusBars = false',
+    '            isAppearanceLightNavigationBars = false',
+    '        }',
+    '',
+    '        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->',
+    '            val topBars = insets.getInsets(',
+    '                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()',
+    '            )',
+    '            val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())',
+    '            val density = resources.displayMetrics.density.coerceAtLeast(1f)',
+    '            cachedTopDp = ceil(topBars.top / density).toInt().coerceAtLeast(0)',
+    '            cachedBottomDp = ceil(navBars.bottom / density).toInt().coerceAtLeast(0)',
+    '            pushSafeAreaToWebView()',
+    '            insets',
+    '        }',
+    '        ViewCompat.requestApplyInsets(window.decorView)',
+    '        scheduleWebViewSafeAreaSync()',
+    '    }',
+    '',
+    '    override fun onResume() {',
+    '        super.onResume()',
+    '        scheduleWebViewSafeAreaSync()',
+    '    }',
+    '',
+    '    private fun scheduleWebViewSafeAreaSync() {',
+    '        pushSafeAreaToWebView()',
+    '        window.decorView.postDelayed({ pushSafeAreaToWebView() }, 250L)',
+    '        window.decorView.postDelayed({ pushSafeAreaToWebView() }, 800L)',
+    '        window.decorView.postDelayed({ pushSafeAreaToWebView() }, 1800L)',
+    '    }',
+    '',
+    '    private fun pushSafeAreaToWebView() {',
+    '        val webView = findWebView(window.decorView) ?: return',
+    '        val js = "document.documentElement.style.setProperty(\'--app-safe-top\', \'${cachedTopDp}px\');" +',
+    '            "document.documentElement.style.setProperty(\'--app-safe-bottom\', \'${cachedBottomDp}px\');" +',
+    '            "document.documentElement.classList.add(\'has-mobile-status-bar\');"',
+    '        webView.post {',
+    '            webView.evaluateJavascript(js, null)',
+    '        }',
+    '    }',
+    '',
+    '    private fun findWebView(view: View?): WebView? {',
+    '        if (view is WebView) return view',
+    '        if (view is ViewGroup) {',
+    '            for (i in 0 until view.childCount) {',
+    '                val found = findWebView(view.getChildAt(i))',
+    '                if (found != null) return found',
+    '            }',
+    '        }',
+    '        return null',
+    '    }',
+    '}',
+    ''
+  ].join('\n');
+}
+
 /**
- * 幂等修补 Tauri Android 工程的网络安全配置、清单权限与中文应用名
+ * 幂等修补 Tauri Android 工程的网络安全配置、清单权限、应用名、图标底色、版本号与沉浸式状态栏
  */
 function patchAndroidProject() {
   if (!fs.existsSync(MANIFEST_PATH)) {
@@ -269,36 +486,94 @@ function patchAndroidProject() {
   if (fs.existsSync(STRINGS_XML_PATH)) {
     const rawStrings = fs.readFileSync(STRINGS_XML_PATH, 'utf8');
     let nextStrings = rawStrings;
-    if (/<string\s+name=["']app_name["']>[\s\S]*?<\/string>/.test(nextStrings)) {
-      nextStrings = nextStrings.replace(
-        /<string\s+name=["']app_name["']>[\s\S]*?<\/string>/,
-        '<string name="app_name">工蚁系统</string>'
-      );
-    } else if (/<\/resources>/.test(nextStrings)) {
-      nextStrings = nextStrings.replace(
-        /<\/resources>/,
-        '    <string name="app_name">工蚁系统</string>\n</resources>'
-      );
+    for (const key of ['app_name', 'title_activity_main', 'main_activity_title']) {
+      const re = new RegExp(`<string\\s+name=["']${key}["']>[\\s\\S]*?<\\/string>`);
+      if (re.test(nextStrings)) {
+        nextStrings = nextStrings.replace(re, `<string name="${key}">工蚁系统</string>`);
+      } else if (key === 'app_name' && /<\/resources>/.test(nextStrings)) {
+        nextStrings = nextStrings.replace(
+          /<\/resources>/,
+          '    <string name="app_name">工蚁系统</string>\n</resources>'
+        );
+      }
     }
     if (nextStrings !== rawStrings) {
       fs.writeFileSync(STRINGS_XML_PATH, nextStrings, 'utf8');
     }
     console.log(`[prepare-tauri] 已更新应用显示名为「工蚁系统」: ${path.relative(ROOT_DIR, STRINGS_XML_PATH)}`);
   }
+
+  fs.mkdirSync(path.dirname(IC_LAUNCHER_BG_PATH), { recursive: true });
+  if (fs.existsSync(IC_LAUNCHER_BG_PATH)) {
+    const rawBg = fs.readFileSync(IC_LAUNCHER_BG_PATH, 'utf8');
+    let nextBg = rawBg;
+    if (/<color\s+name=["']ic_launcher_background["']>[\s\S]*?<\/color>/.test(nextBg)) {
+      nextBg = nextBg.replace(
+        /<color\s+name=["']ic_launcher_background["']>[\s\S]*?<\/color>/,
+        '<color name="ic_launcher_background">#0F172A</color>'
+      );
+    } else if (/<\/resources>/.test(nextBg)) {
+      nextBg = nextBg.replace(
+        /<\/resources>/,
+        '    <color name="ic_launcher_background">#0F172A</color>\n</resources>'
+      );
+    }
+    if (nextBg !== rawBg) {
+      fs.writeFileSync(IC_LAUNCHER_BG_PATH, nextBg, 'utf8');
+    }
+  } else {
+    const bgXml = [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<resources>',
+      '    <color name="ic_launcher_background">#0F172A</color>',
+      '</resources>',
+      ''
+    ].join('\n');
+    fs.writeFileSync(IC_LAUNCHER_BG_PATH, bgXml, 'utf8');
+  }
+  console.log(`[prepare-tauri] 已锁定自适应图标底色为 #0F172A: ${path.relative(ROOT_DIR, IC_LAUNCHER_BG_PATH)}`);
+
+  if (fs.existsSync(ANDROID_APP_GRADLE_PATH)) {
+    const appVersion = (process.env.APP_VERSION || '👽 迪迦版').trim() || '👽 迪迦版';
+    const escapedVersion = escapeKotlinString(appVersion);
+    const rawGradle = fs.readFileSync(ANDROID_APP_GRADLE_PATH, 'utf8');
+    let nextGradle = rawGradle;
+    if (/\bversionName\s*=\s*.*/.test(nextGradle)) {
+      nextGradle = nextGradle.replace(/\bversionName\s*=\s*.*/, `versionName = "${escapedVersion}"`);
+    } else if (/\bdefaultConfig\s*\{/.test(nextGradle)) {
+      nextGradle = nextGradle.replace(/\bdefaultConfig\s*\{/, `defaultConfig {\n        versionName = "${escapedVersion}"`);
+    }
+    if (nextGradle !== rawGradle) {
+      fs.writeFileSync(ANDROID_APP_GRADLE_PATH, nextGradle, 'utf8');
+    }
+    console.log(`[prepare-tauri] 已更新 Android versionName 为「${appVersion}」: ${path.relative(ROOT_DIR, ANDROID_APP_GRADLE_PATH)}`);
+  }
+
+  const mainActivityPath = findFileRecursive(ANDROID_JAVA_DIR, 'MainActivity.kt');
+  if (mainActivityPath) {
+    const rawKt = fs.readFileSync(mainActivityPath, 'utf8');
+    const pkgMatch = rawKt.match(/^\s*package\s+[^\r\n]+/m);
+    const pkgLine = pkgMatch ? pkgMatch[0].trim() : 'package com.workerant.swarm.tauri';
+    const nextKt = buildMainActivityKotlin(pkgLine);
+    if (nextKt !== rawKt) {
+      fs.writeFileSync(mainActivityPath, nextKt, 'utf8');
+    }
+    console.log(`[prepare-tauri] 已注入透明状态栏与安全区同步逻辑: ${path.relative(ROOT_DIR, mainActivityPath)}`);
+  }
 }
 
-function main() {
+async function main() {
   const args = new Set(process.argv.slice(2));
   const runIcons = args.has('--icons');
   const runPatchAndroid = args.has('--patch-android');
 
   try {
     if (runIcons && !runPatchAndroid) {
-      generateAppIcon();
+      await generateAppIcon();
     } else if (runPatchAndroid && !runIcons) {
       patchAndroidProject();
     } else {
-      generateAppIcon();
+      await generateAppIcon();
       if (fs.existsSync(MANIFEST_PATH)) {
         patchAndroidProject();
       }
@@ -309,4 +584,7 @@ function main() {
   }
 }
 
-main();
+main().catch(err => {
+  console.error(`[prepare-tauri] 未捕获异常: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

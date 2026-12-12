@@ -25,6 +25,11 @@ on:
         options:
           - 'aarch64'
           - 'all'
+      app_version:
+        description: 'Android APK 版本号显示名'
+        required: false
+        default: '👽 迪迦版'
+        type: string
 
 jobs:
   build-tauri-android:
@@ -100,6 +105,12 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Install SVG and Emoji icon rendering tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y librsvg2-bin fonts-noto-color-emoji
+          fc-cache -f
+
       - name: Generate base app icon and Tauri icon set
         run: |
           node scripts/prepare-tauri.mjs --icons
@@ -107,6 +118,8 @@ jobs:
 
       - name: Initialize and patch Tauri Android project
         shell: bash
+        env:
+          APP_VERSION: ${{ inputs.app_version || '👽 迪迦版' }}
         run: |
           if [ ! -d "src-tauri/gen/android" ]; then
             npx tauri android init --ci
@@ -205,7 +218,7 @@ jobs:
         if: matrix.platform == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf librsvg2-bin fonts-noto-color-emoji
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable

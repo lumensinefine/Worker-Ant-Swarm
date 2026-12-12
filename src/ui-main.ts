@@ -5570,7 +5570,7 @@ export function populateProviderPresets(): void {
 
 export function getStandaloneEngineCode(): string {
   return `/**
- * 工蚁系统（Worker Ant Swarm 2.2.0 正式版）独立核心引擎脚本
+ * 工蚁系统（Worker Ant Swarm 3.0.0 正式版）独立核心引擎脚本
  * 六层模块化架构：
  * 1. BrowserStorageAdapter / BrowserTransportAdapter / BrowserFileAdapter - 可插拔存储、传输与文件适配器
  * 2. I18nManager / DIMENSION_SPECS / MODEL_CATALOG / ApiBatchImporter / SwarmCheckpointStore / SkillHubStore / BrickQuarantineGate / BrickRegistryStore / McpClientManager / CollectiveMemoryStore

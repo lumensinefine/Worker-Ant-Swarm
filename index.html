@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>工蚁系统 · Worker Ant Swarm 2.2.0 正式版</title>
+  <title>工蚁系统 · Worker Ant Swarm 3.0.0 正式版</title>
   <!-- 引入 Tailwind CSS 构建现代化响应式深色界面 -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- 引入 JSZip 用于解析参考压缩包及一键打包导出全部交付产物 -->
@@ -12,8 +12,47 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
+    :root {
+      --app-safe-top: env(safe-area-inset-top, 0px);
+      --app-safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
     body {
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .app-status-glass-veil {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: calc(var(--app-safe-top, 0px) + 22px);
+      pointer-events: none;
+      z-index: 45;
+      display: none;
+      background: linear-gradient(
+        to bottom,
+        rgba(2, 6, 23, 0.90) 0%,
+        rgba(15, 23, 42, 0.72) 52%,
+        rgba(15, 23, 42, 0.28) 80%,
+        rgba(15, 23, 42, 0) 100%
+      );
+      -webkit-backdrop-filter: blur(18px) saturate(150%);
+      backdrop-filter: blur(18px) saturate(150%);
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
+      mask-image: linear-gradient(to bottom, #000 0%, #000 62%, transparent 100%);
+    }
+    html.has-mobile-status-bar .app-status-glass-veil {
+      display: block;
+    }
+    .app-header-glass {
+      padding-top: var(--app-safe-top, 0px);
+      background: linear-gradient(
+        to bottom,
+        rgba(2, 6, 23, 0.92) 0%,
+        rgba(15, 23, 42, 0.80) 68%,
+        rgba(15, 23, 42, 0.62) 100%
+      );
+      -webkit-backdrop-filter: blur(18px) saturate(150%);
+      backdrop-filter: blur(18px) saturate(150%);
     }
     ::-webkit-scrollbar {
       width: 6px;
@@ -36,7 +75,8 @@
       height: 100vh;
       height: 100dvh;
       max-height: 100dvh;
-      padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+      padding-top: max(0.75rem, var(--app-safe-top, env(safe-area-inset-top, 0px)));
+      padding-bottom: max(0.75rem, var(--app-safe-bottom, env(safe-area-inset-bottom, 0px)));
     }
     .touch-scroll-smooth {
       -webkit-overflow-scrolling: touch;
@@ -66,11 +106,23 @@
   </style>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col selection:bg-amber-500 selection:text-slate-950 overflow-x-hidden pb-16 sm:pb-6">
+  <div class="app-status-glass-veil" aria-hidden="true"></div>
+  <script>
+    (function () {
+      if (('__TAURI_INTERNALS__' in window || '__TAURI__' in window) && /android/i.test(navigator.userAgent || '')) {
+        var root = document.documentElement;
+        root.classList.add('has-mobile-status-bar');
+        if (!root.style.getPropertyValue('--app-safe-top')) {
+          root.style.setProperty('--app-safe-top', '34px');
+        }
+      }
+    })();
+  </script>
 
   <!-- ========================================================================
        顶部导航栏（响应式防挤压布局）
   ========================================================================= -->
-  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30">
+  <header class="app-header-glass border-b border-slate-800/70 sticky top-0 z-30">
     <div class="max-w-7xl mx-auto px-3.5 sm:px-6 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
       <div class="flex items-start sm:items-center gap-3 min-w-0">
         <div class="w-10 h-10 shrink-0 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-xl shadow-inner">
@@ -82,7 +134,7 @@
               工蚁系统 · 全能 AI 团队
             </h1>
             <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap" data-i18n="header.versionBadge">
-              2.2.0 正式版
+              3.0.0 正式版
             </span>
             <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30" data-i18n="header.valueTag">
               全员无记忆 · 共识共创 · 纯净交付 · 过程档案可查
@@ -1798,7 +1850,7 @@
         <div class="flex items-start gap-2.5 min-w-0 flex-1">
           <span class="text-lg shrink-0 mt-0.5">📖</span>
           <div class="min-w-0 flex-1">
-            <h3 class="text-sm font-bold text-white leading-snug break-words" data-i18n="manual.title">工蚁系统 2.2.0 正式版 使用说明书 & 常见问题答疑</h3>
+            <h3 class="text-sm font-bold text-white leading-snug break-words" data-i18n="manual.title">工蚁系统 3.0.0 正式版 使用说明书 & 常见问题答疑</h3>
             <p class="text-xs text-slate-400 leading-snug mt-0.5" data-i18n="manual.subtitle">从零配置团队、批量导入 API、掌控共识辩论、大型项目防缩水接力到双轨交付归档的完整指南</p>
           </div>
         </div>
