@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       build_android:
-        description: '构建 Tauri 安卓 Debug APK'
+        description: '构建 Tauri 安卓 Release APK（已瘦身签名）'
         required: false
         default: true
         type: boolean
@@ -114,28 +114,65 @@ jobs:
           npx tauri icon src-tauri/icons/app-icon.png
           node scripts/prepare-tauri.mjs --patch-android
 
-      - name: Build Tauri Android Debug APK
+      - name: Build Tauri Android Release APK
         shell: bash
         run: |
           if [ "${{ inputs.android_target }}" = "all" ]; then
-            npx tauri android build --debug --apk
+            npx tauri android build --apk
           else
-            npx tauri android build --debug --apk --target aarch64
+            npx tauri android build --apk --target aarch64
           fi
 
-      - name: Collect Debug APK artifact
+      - name: Collect, align and sign Release APK artifact
         shell: bash
         run: |
-          APK_FILE="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*universal*.apk' | head -n 1)"
-          if [ -z "$APK_FILE" ]; then
-            APK_FILE="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
-          fi
+          APK_DIR="src-tauri/gen/android/app/build/outputs/apk"
+          APK_FILE=""
+          for pattern in '*universal*release*.apk' '*release*.apk' '*universal*.apk' '*.apk'; do
+            APK_FILE="$(find "$APK_DIR" -type f -name "$pattern" | head -n 1)"
+            if [ -n "$APK_FILE" ]; then
+              break
+            fi
+          done
           if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
-            echo "未在 src-tauri/gen/android/app/build/outputs/apk 找到生成的 .apk 文件"
+            echo "未在 $APK_DIR 找到生成的 .apk 文件"
             exit 1
           fi
-          echo "已定位 APK: $APK_FILE"
-          cp "$APK_FILE" "工蚁系统-tauri.apk"
+          echo "已定位 Release APK: $APK_FILE"
+
+          BUILD_TOOLS_DIR=""
+          if [ -d "$ANDROID_HOME/build-tools" ]; then
+            LATEST_BT="$(ls -1 "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+            if [ -n "$LATEST_BT" ] && [ -d "$ANDROID_HOME/build-tools/$LATEST_BT" ]; then
+              BUILD_TOOLS_DIR="$ANDROID_HOME/build-tools/$LATEST_BT"
+            fi
+          fi
+          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$BUILD_TOOLS_DIR/zipalign" ] || [ ! -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            echo "未在 $ANDROID_HOME/build-tools 找到可用的 zipalign 与 apksigner"
+            exit 1
+          fi
+
+          rm -f /tmp/tauri-dev.keystore /tmp/aligned.apk "工蚁系统-tauri.apk"
+          keytool -genkeypair -v \
+            -keystore /tmp/tauri-dev.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=WorkerAntSwarm,O=Android,C=CN"
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$APK_FILE" /tmp/aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks /tmp/tauri-dev.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --out "工蚁系统-tauri.apk" \
+            /tmp/aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs "工蚁系统-tauri.apk"
+          ls -lh "工蚁系统-tauri.apk"
 
       - name: Upload Tauri Android APK
         uses: actions/upload-artifact@v7
