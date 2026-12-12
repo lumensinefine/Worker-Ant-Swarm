@@ -24,6 +24,11 @@ function copyExternalCatalogPlugin(): Plugin {
 
 export default defineConfig({
   base: './',
+  clearScreen: false,
+  server: {
+    port: 5173,
+    strictPort: true
+  },
   build: {
     outDir: 'www',
     emptyOutDir: true,
