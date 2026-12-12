@@ -16,6 +16,7 @@
     "prepare:web": "node scripts/prepare-apk.mjs --web-only",
     "configure:android": "node scripts/prepare-apk.mjs --android-only",
     "sync:android": "node scripts/prepare-apk.mjs --web-only && npx cap sync android && node scripts/prepare-apk.mjs --android-only",
+    "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:android:build": "tauri android build --debug --apk"
